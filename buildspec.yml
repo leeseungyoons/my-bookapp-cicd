@@ -1,0 +1,69 @@
+﻿version: 0.2
+
+env:
+  variables:
+    BACKEND_DIR: "book"
+    FRONTEND_DIR: "book/frontend"
+
+phases:
+  install:
+    runtime-versions:
+      java: corretto17
+      nodejs: 18
+    commands:
+      - echo "install"
+  build:
+    commands:
+      - set -e
+      - echo "=== prepare deploy dir ==="
+      - rm -rf deploy
+      - mkdir -p deploy/backend deploy/frontend
+      - cp appspec.yml deploy/
+      - cp -r deploy-scripts deploy/
+
+      - echo "=== backend build ==="
+      - cd "$BACKEND_DIR"
+      - chmod +x gradlew
+      - ./gradlew clean bootJar -x test
+      - cd "$CODEBUILD_SRC_DIR"
+      - JAR=$(ls "$BACKEND_DIR"/build/libs/*.jar | head -n 1)
+      - echo "JAR=$JAR"
+      - cp "$JAR" deploy/backend/app.jar
+
+      - echo "=== frontend build ==="
+      - |
+        if [ -d "$FRONTEND_DIR" ]; then
+          cd "$FRONTEND_DIR"
+          npm ci
+          npm run build
+          cd "$CODEBUILD_SRC_DIR"
+
+          # (1) Next.js standalone 있으면 그걸로 배포 (추천)
+          if [ -d "$FRONTEND_DIR/.next/standalone" ]; then
+            echo "Next standalone detected"
+            cp -r "$FRONTEND_DIR/.next/standalone/"* deploy/frontend/
+            mkdir -p deploy/frontend/.next
+            cp -r "$FRONTEND_DIR/.next/static" deploy/frontend/.next/
+            if [ -d "$FRONTEND_DIR/public" ]; then
+              cp -r "$FRONTEND_DIR/public" deploy/frontend/
+            fi
+
+          # (2) React/Vite 빌드 산출물(dist/build) 있으면 정적 배포
+          elif [ -d "$FRONTEND_DIR/dist" ]; then
+            echo "dist detected"
+            cp -r "$FRONTEND_DIR/dist/"* deploy/frontend/
+          elif [ -d "$FRONTEND_DIR/build" ]; then
+            echo "build detected"
+            cp -r "$FRONTEND_DIR/build/"* deploy/frontend/
+          else
+            echo "No standalone/dist/build found -> will deploy frontend source as-is"
+            cp -r "$FRONTEND_DIR/"* deploy/frontend/
+          fi
+        else
+          echo "FRONTEND_DIR not found, skip frontend"
+        fi
+
+artifacts:
+  base-directory: deploy
+  files:
+    - '**/*'
